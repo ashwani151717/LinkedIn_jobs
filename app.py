@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlparse
 import db
 import extractor
 import mailer
+import reply_parser
 
 ROOT = Path(__file__).resolve().parent
 HOST = "127.0.0.1"
@@ -36,6 +37,23 @@ def template_values(settings, job_title="", company="", recruiter_email=""):
         "company": company or "your team",
         "recruiter_email": recruiter_email,
     }
+
+
+def redraft_pending_replies():
+    settings = db.get_settings()
+    for item in db.list_replies("pending"):
+        application = db.get_application(item["application_id"]) if item.get("application_id") else None
+        draft = reply_parser.draft_reply(settings, item, application)
+        db.update_reply(
+            item["id"],
+            {
+                "requested_fields": draft["requested_fields"],
+                "missing_fields": draft["missing_fields"],
+                "reply_subject": draft["reply_subject"],
+                "reply_body": draft["reply_body"],
+                "attach_resume": draft["attach_resume"],
+            },
+        )
 
 
 def refresh_pending_templates(settings):
@@ -69,10 +87,13 @@ def public_status():
         "settings": settings,
         "gmail_connected": connected,
         "gmail_email": gmail_email,
+        "gmail_read_ready": connected and mailer.can_read_mail(),
         "credentials_configured": mailer.credentials_configured(),
         "resume_uploaded": bool(path),
         "resume_filename": path.name if path else "",
+        "profile_fields": reply_parser.PROFILE_FIELDS,
         "stats": db.stats(),
+        **db.mongo_status(),
     }
 
 
@@ -179,6 +200,13 @@ class AppHandler(BaseHTTPRequestHandler):
             status = (query.get("status") or [None])[0]
             self.send_json({"items": db.list_applications(status), "stats": db.stats()})
             return
+        if path == "/api/replies":
+            db.delete_sample_replies()
+            redraft_pending_replies()
+            query = parse_qs(parsed.query)
+            status = (query.get("status") or [None])[0]
+            self.send_json({"items": db.list_replies(status), "stats": db.stats()})
+            return
         if path == "/api/gmail/connect":
             if not mailer.credentials_configured():
                 self.send_json(
@@ -220,6 +248,7 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 db.update_settings(self.read_json())
                 refresh_pending_templates(db.get_settings())
+                redraft_pending_replies()
                 self.send_json(public_status())
                 return
             if path == "/api/resume":
@@ -301,6 +330,15 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/queue/send":
                 self.handle_send()
                 return
+            if path == "/api/replies/sync":
+                self.handle_reply_sync()
+                return
+            if path == "/api/replies/send":
+                self.handle_reply_send()
+                return
+            if path == "/api/replies/sample":
+                self.handle_reply_sample()
+                return
             if path == "/api/sample":
                 sample_path = ROOT / "data" / "sample-linkedin-paste.txt"
                 sample = sample_path.read_text(encoding="utf-8") if sample_path.exists() else (
@@ -315,16 +353,26 @@ class AppHandler(BaseHTTPRequestHandler):
         self.send_json({"error": "Not found."}, 404)
 
     def do_PATCH(self):
-        match = re.fullmatch(r"/api/queue/(\d+)", urlparse(self.path).path)
-        if not match:
-            self.send_json({"error": "Not found."}, 404)
+        path = urlparse(self.path).path
+        queue_match = re.fullmatch(r"/api/queue/(\d+)", path)
+        if queue_match:
+            app_id = int(queue_match.group(1))
+            if not db.get_application(app_id):
+                self.send_json({"error": "Application not found."}, 404)
+                return
+            db.update_application(app_id, self.read_json())
+            self.send_json(db.get_application(app_id))
             return
-        app_id = int(match.group(1))
-        if not db.get_application(app_id):
-            self.send_json({"error": "Application not found."}, 404)
+        reply_match = re.fullmatch(r"/api/replies/(\d+)", path)
+        if reply_match:
+            reply_id = int(reply_match.group(1))
+            if not db.get_reply(reply_id):
+                self.send_json({"error": "Reply not found."}, 404)
+                return
+            db.update_reply(reply_id, self.read_json())
+            self.send_json(db.get_reply(reply_id))
             return
-        db.update_application(app_id, self.read_json())
-        self.send_json(db.get_application(app_id))
+        self.send_json({"error": "Not found."}, 404)
 
     def do_DELETE(self):
         match = re.fullmatch(r"/api/queue/(\d+)", urlparse(self.path).path)
@@ -368,21 +416,201 @@ class AppHandler(BaseHTTPRequestHandler):
             if item["status"] == "sent":
                 results.append({"id": app_id, "status": "sent", "error": "Already sent."})
                 continue
+            existing = db.already_applied(item["recruiter_email"])
+            if existing and existing.get("status") == "sent":
+                db.update_application(item["id"], {"status": "duplicate", "error": "This email was already used."})
+                results.append({"id": item["id"], "status": "duplicate", "error": "This email was already used."})
+                continue
             try:
-                mailer.send_application(
+                sent = mailer.send_application(
                     item["recruiter_email"],
                     item["subject"],
                     item["body"],
                     path,
                     path.name,
                 )
-                db.update_application(item["id"], {"status": "sent", "error": "", "sent_at": db.utc_now()})
+                db.update_application(
+                    item["id"],
+                    {
+                        "status": "sent",
+                        "error": "",
+                        "sent_at": db.utc_now(),
+                        "gmail_message_id": sent.get("id") or "",
+                        "gmail_thread_id": sent.get("threadId") or "",
+                    },
+                )
                 remaining -= 1
                 results.append({"id": item["id"], "status": "sent"})
             except Exception as exc:
                 db.update_application(item["id"], {"status": "failed", "error": str(exc)})
                 results.append({"id": item["id"], "status": "failed", "error": str(exc)})
         self.send_json({"results": results, "stats": db.stats()})
+
+    def handle_reply_sync(self):
+        if not mailer.load_credentials():
+            self.send_json({"error": "Connect Gmail before checking replies."}, 400)
+            return
+        if not mailer.can_read_mail():
+            self.send_json(
+                {
+                    "error": "Reconnect Gmail in Settings so ApplyDesk can read recruiter replies. The previous connection could only send mail."
+                },
+                400,
+            )
+            return
+        db.delete_sample_replies()
+        settings = db.get_settings()
+        own_email = (settings.get("gmail_email") or mailer.connected_email() or "").lower()
+        sent_apps = [item for item in db.list_applications("sent")]
+        recruiter_emails = {(item.get("recruiter_email") or "").lower() for item in sent_apps if item.get("recruiter_email")}
+        thread_ids = {item.get("gmail_thread_id") for item in sent_apps if item.get("gmail_thread_id")}
+        queries = [
+            "in:inbox newer_than:21d subject:application",
+            "in:inbox newer_than:21d (subject:re OR subject:fw OR subject:fwd)",
+        ]
+        seen_ids = set()
+        created = []
+        matched = 0
+        candidates = []
+        for query in queries:
+            candidates.extend(mailer.list_message_ids(query, max_results=25))
+        for message_id in candidates:
+            if not message_id or message_id in seen_ids or db.reply_exists(message_id):
+                continue
+            seen_ids.add(message_id)
+            preview = mailer.get_message(message_id, format="metadata")
+            from_email = reply_parser.extract_email_address(preview.get("from_header"))
+            thread_id = preview.get("gmail_thread_id") or ""
+            subject = preview.get("subject") or ""
+            if not from_email or from_email == own_email or reply_parser.is_automated_sender(from_email):
+                continue
+            related_hint = (
+                from_email in recruiter_emails
+                or thread_id in thread_ids
+                or reply_parser.looks_like_application_reply(subject, "")
+            )
+            if not related_hint:
+                continue
+            message = mailer.get_message(message_id)
+            application = db.find_application_for_reply(
+                from_email,
+                message.get("gmail_thread_id") or "",
+                message.get("subject") or "",
+            )
+            related = (
+                bool(application)
+                or from_email in recruiter_emails
+                or (message.get("gmail_thread_id") or "") in thread_ids
+                or reply_parser.looks_like_application_reply(message.get("subject") or "", message.get("body") or "")
+            )
+            if not related:
+                continue
+            matched += 1
+            draft = reply_parser.draft_reply(settings, message, application)
+            reply_id = db.insert_reply(
+                {
+                    "application_id": application["id"] if application else None,
+                    "gmail_message_id": message["gmail_message_id"],
+                    "gmail_thread_id": message.get("gmail_thread_id") or "",
+                    "rfc_message_id": message.get("rfc_message_id") or "",
+                    "from_email": from_email,
+                    "subject": message.get("subject") or "",
+                    "body": message.get("body") or "",
+                    "received_at": message.get("received_at") or db.utc_now(),
+                    "requested_fields": draft["requested_fields"],
+                    "missing_fields": draft["missing_fields"],
+                    "reply_subject": draft["reply_subject"],
+                    "reply_body": draft["reply_body"],
+                    "attach_resume": draft["attach_resume"],
+                    "status": "pending",
+                }
+            )
+            if reply_id:
+                created.append(db.get_reply(reply_id))
+        self.send_json(
+            {
+                "created": created,
+                "matched": matched,
+                "items": db.list_replies(),
+                "stats": db.stats(),
+            }
+        )
+
+    def handle_reply_sample(self):
+        settings = db.get_settings()
+        sample = {
+            "subject": "Re: Application for DevOps Engineer | Ashwani Kumar",
+            "body": (
+                "Hi Ashwani,\n\n"
+                "Thanks for applying. Please share your current CTC, expected CTC, "
+                "notice period, total experience, current location, and updated resume.\n\n"
+                "Regards,\n"
+                "Recruiting Team"
+            ),
+        }
+        draft = reply_parser.draft_reply(settings, sample, {"job_title": settings.get("job_title")})
+        gmail_message_id = f"sample-{secrets.token_hex(6)}"
+        reply_id = db.insert_reply(
+            {
+                "application_id": None,
+                "gmail_message_id": gmail_message_id,
+                "gmail_thread_id": "",
+                "rfc_message_id": "",
+                "from_email": "recruiter@company.example",
+                "subject": sample["subject"],
+                "body": sample["body"],
+                "received_at": db.utc_now(),
+                "requested_fields": draft["requested_fields"],
+                "missing_fields": draft["missing_fields"],
+                "reply_subject": draft["reply_subject"],
+                "reply_body": draft["reply_body"],
+                "attach_resume": draft["attach_resume"],
+                "status": "pending",
+            }
+        )
+        self.send_json({"item": db.get_reply(reply_id), "items": db.list_replies(), "stats": db.stats()})
+
+    def handle_reply_send(self):
+        payload = self.read_json()
+        ids = payload.get("ids") or []
+        if not ids:
+            self.send_json({"error": "Select at least one reply to send."}, 400)
+            return
+        if not mailer.load_credentials():
+            self.send_json({"error": "Connect Gmail before sending replies."}, 400)
+            return
+        path = resume_path()
+        results = []
+        for reply_id in ids:
+            item = db.get_reply(int(reply_id))
+            if not item:
+                results.append({"id": reply_id, "status": "failed", "error": "Not found."})
+                continue
+            if item["status"] == "sent":
+                results.append({"id": reply_id, "status": "sent", "error": "Already sent."})
+                continue
+            if (item.get("from_email") or "").endswith(".example"):
+                results.append({"id": reply_id, "status": "failed", "error": "Sample replies cannot be sent."})
+                continue
+            try:
+                attach = path if item.get("attach_resume") else None
+                if item.get("attach_resume") and not path:
+                    raise RuntimeError("This reply needs your resume PDF. Upload it in Settings.")
+                mailer.send_reply(
+                    item["from_email"],
+                    item["reply_subject"],
+                    item["reply_body"],
+                    thread_id=item.get("gmail_thread_id") or "",
+                    rfc_message_id=item.get("rfc_message_id") or "",
+                    resume_path=attach,
+                    resume_name=path.name if path else "",
+                )
+                db.update_reply(item["id"], {"status": "sent", "error": "", "sent_at": db.utc_now()})
+                results.append({"id": item["id"], "status": "sent"})
+            except Exception as exc:
+                db.update_reply(item["id"], {"status": "failed", "error": str(exc)})
+                results.append({"id": item["id"], "status": "failed", "error": str(exc)})
+        self.send_json({"results": results, "stats": db.stats(), "items": db.list_replies()})
 
 
 def main():

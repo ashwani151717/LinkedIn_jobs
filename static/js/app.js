@@ -1,19 +1,87 @@
 const state = {
   status: null,
   queue: [],
+  replies: [],
   editingId: null,
+  editingReplyId: null,
   keywords: [],
 };
 
 const titles = {
   collect: ["Collect recruiter emails", "Build a LinkedIn search, paste the results page or emails, then send your resume from Gmail."],
   queue: ["Review queue", "Check each recruiter email and template before Gmail sends your resume."],
+  replies: ["Recruiter replies", "Read company replies, fill the details they asked for, and send the response from Gmail."],
   history: ["Application history", "Track every extracted email and whether the resume was sent."],
-  settings: ["Settings", "Connect Gmail, upload your resume, and edit the application template."],
+  settings: ["Settings", "Connect Gmail, save the candidate details companies ask for, and edit the application template."],
 };
+
+const CANDIDATE_FIELDS = [
+  ["full_name", "Full name"],
+  ["phone", "Phone"],
+  ["gmail_email", "Email"],
+  ["current_location", "Current location"],
+  ["preferred_location", "Preferred location"],
+  ["work_mode", "Preferred work mode"],
+  ["willing_to_relocate", "Willing to relocate"],
+  ["total_experience", "Total experience"],
+  ["relevant_experience", "Relevant experience"],
+  ["current_company", "Current company"],
+  ["current_company_experience", "Experience with current company"],
+  ["current_designation", "Current designation"],
+  ["current_ctc", "Current CTC"],
+  ["expected_ctc", "Expected CTC"],
+  ["notice_period", "Notice period"],
+  ["notice_negotiable", "Notice period negotiable"],
+  ["joining_date", "Earliest joining date"],
+  ["pan_card", "PAN card"],
+  ["date_of_birth", "Date of birth"],
+  ["last_working_day", "Last working day"],
+  ["offer_in_hand", "Offer in hand"],
+  ["skills", "Skills"],
+  ["certifications", "Certifications"],
+  ["education", "Education"],
+  ["linkedin_profile", "LinkedIn profile"],
+  ["github_url", "GitHub"],
+  ["portfolio_url", "Portfolio"],
+  ["availability", "Interview availability"],
+  ["reason_for_change", "Reason for change"],
+  ["work_authorization", "Work authorization"],
+];
 
 function $(id) {
   return document.getElementById(id);
+}
+
+function formatSentAt(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function escapeHtml(value) {
+  return String(value || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function fieldLabel(key) {
+  const found = CANDIDATE_FIELDS.find((item) => item[0] === key);
+  if (found) return found[1];
+  if (key === "gmail_email") return "Email";
+  if (key === "resume") return "Resume";
+  if (key === "applied_role") return "Role";
+  if (key === "pan_card") return "PAN card";
+  if (key === "date_of_birth") return "Date of birth";
+  return key.replace(/_/g, " ");
 }
 
 function showFlash(message, isError = false) {
@@ -44,9 +112,29 @@ function setView(view) {
   });
   $("viewTitle").textContent = titles[view][0];
   $("viewSubtitle").textContent = titles[view][1];
+  document.querySelector(".workspace").scrollTop = 0;
+  document.querySelector(".ui-shell").classList.remove("is-hidden");
   if (view === "queue") loadQueue("pending");
+  if (view === "replies") loadReplies();
   if (view === "history") loadHistory();
   if (view === "settings") updateTemplatePreview();
+}
+
+function bindHeaderScroll() {
+  const header = document.querySelector(".ui-shell");
+  const workspace = document.querySelector(".workspace");
+  let lastY = workspace.scrollTop;
+  workspace.addEventListener("scroll", () => {
+    const y = workspace.scrollTop;
+    if (y <= 8) {
+      header.classList.remove("is-hidden");
+    } else if (y > lastY + 4) {
+      header.classList.add("is-hidden");
+    } else if (y < lastY - 4) {
+      header.classList.remove("is-hidden");
+    }
+    lastY = y;
+  }, { passive: true });
 }
 
 function parseKeywords(value) {
@@ -125,6 +213,25 @@ function syncDetailFields(source) {
   $("templatePhone").value = phone;
 }
 
+function renderCandidateFields(settings) {
+  const wrap = $("candidateFields");
+  wrap.innerHTML = CANDIDATE_FIELDS.map(([key, label]) => `
+    <div class="field">
+      <label for="candidate-${key}">${label}</label>
+      <input id="candidate-${key}" data-candidate-key="${key}" type="text" value="${escapeHtml(settings[key] || "")}">
+    </div>
+  `).join("");
+}
+
+function candidatePayload() {
+  const payload = {};
+  CANDIDATE_FIELDS.forEach(([key]) => {
+    const input = document.querySelector(`[data-candidate-key="${key}"]`);
+    if (input) payload[key] = input.value;
+  });
+  return payload;
+}
+
 function fillSettings(settings) {
   state.keywords = parseKeywords(settings.keywords);
   renderKeywordChips();
@@ -135,6 +242,7 @@ function fillSettings(settings) {
   $("subjectTemplate").value = settings.subject_template || "";
   $("bodyTemplate").value = settings.body_template || "";
   syncDetailFields(settings);
+  renderCandidateFields(settings);
   updateTemplatePreview();
 }
 
@@ -142,15 +250,20 @@ function renderStatus(payload) {
   state.status = payload;
   fillSettings(payload.settings);
   $("statPending").textContent = payload.stats.pending;
+  $("statReplies").textContent = payload.stats.replies_pending || 0;
   $("statToday").textContent = payload.stats.sent_today;
   $("statSent").textContent = payload.stats.sent;
   $("gmailState").textContent = payload.gmail_connected ? payload.gmail_email || "Connected" : "Not connected";
   $("resumeState").textContent = payload.resume_uploaded ? payload.resume_filename : "Not uploaded";
+  $("mongoState").textContent = payload.mongo_connected ? `MongoDB · ${payload.mongo_db || "applydesk"}` : "Not connected";
   $("gmailDetail").textContent = payload.gmail_connected
     ? `Connected as ${payload.gmail_email || "your Gmail account"}.`
     : payload.credentials_configured
       ? "Gmail is not connected."
       : "Add credentials.json, then connect Gmail.";
+  $("gmailReadDetail").textContent = payload.gmail_read_ready
+    ? "Gmail inbox access is ready. Check replies to draft answers from your candidate details."
+    : "Reconnect Gmail in Settings to allow ApplyDesk to read recruiter replies.";
   $("resumeDetail").textContent = payload.resume_uploaded
     ? `Current resume: ${payload.resume_filename}`
     : "No resume uploaded.";
@@ -194,7 +307,7 @@ function renderHistory(items) {
       <td data-label="Recruiter email">${item.recruiter_email}</td>
       <td data-label="Role">${item.job_title || ""}</td>
       <td data-label="Status">${badge(item.status)}</td>
-      <td data-label="Sent at">${item.sent_at || "—"}</td>
+      <td data-label="Sent at">${escapeHtml(formatSentAt(item.sent_at))}</td>
       <td data-label="Details">${item.error || item.snippet || ""}</td>
     </tr>
   `).join("");
@@ -215,6 +328,60 @@ async function loadQueue() {
 async function loadHistory() {
   const data = await api("/api/queue");
   renderHistory(data.items);
+}
+
+function askedSummary(item) {
+  const fields = item.requested_fields || [];
+  if (!fields.length) return "General details";
+  return fields.map(fieldLabel).join(", ");
+}
+
+function renderReplies(items) {
+  const body = $("repliesBody");
+  const pending = items.filter((item) => item.status === "pending" || item.status === "failed");
+  state.replies = pending;
+  if (!pending.length) {
+    body.innerHTML = `<tr><td colspan="5">No pending recruiter replies. Click Check Gmail replies to load company responses.</td></tr>`;
+    return;
+  }
+  body.innerHTML = pending.map((item) => `
+    <tr>
+      <td data-label="Send"><input type="checkbox" class="reply-check" value="${item.id}" aria-label="Select reply from ${escapeHtml(item.from_email)}"></td>
+      <td data-label="From">${escapeHtml(item.from_email)}<br><span class="help">${escapeHtml(item.subject || "")}</span></td>
+      <td data-label="Asked for">${escapeHtml(askedSummary(item))}</td>
+      <td data-label="Status">${badge(item.status)}</td>
+      <td data-label="Actions">
+        <button class="btn btn-ghost reply-preview-btn" type="button" data-id="${item.id}">Preview</button>
+        <button class="btn btn-ghost reply-skip-btn" type="button" data-id="${item.id}">Skip</button>
+      </td>
+    </tr>
+  `).join("");
+}
+
+async function loadReplies() {
+  const data = await api("/api/replies");
+  renderReplies(data.items);
+  $("statReplies").textContent = data.stats.replies_pending || 0;
+}
+
+function selectedReplyIds() {
+  return [...document.querySelectorAll(".reply-check:checked")].map((input) => Number(input.value));
+}
+
+function openReply(item) {
+  state.editingReplyId = item.id;
+  $("replyFrom").textContent = `${item.from_email} · ${item.received_at || ""}`;
+  $("replyIncoming").textContent = item.body || "";
+  $("replyAsked").textContent = `Asked for: ${askedSummary(item)}`;
+  $("replyMissing").textContent = (item.missing_fields || []).length
+    ? `Missing in your profile: ${(item.missing_fields || []).map(fieldLabel).join(", ")}`
+    : "All requested fields are filled in your candidate profile.";
+  $("replySubject").value = item.reply_subject || "";
+  $("replyBody").value = item.reply_body || "";
+  $("replyAttachResume").checked = Boolean(item.attach_resume);
+  $("replyDialog").showModal();
+  $("replyDialog").scrollTop = 0;
+  $("replyDialog").querySelector(".dialog-card").scrollTop = 0;
 }
 
 async function saveSettings(partial) {
@@ -332,6 +499,8 @@ $("queueBody").addEventListener("click", async (event) => {
     $("editBody").value = item.body || "";
     $("editSnippet").textContent = item.snippet || "";
     $("previewDialog").showModal();
+    $("previewDialog").scrollTop = 0;
+    $("previewDialog").querySelector(".dialog-card").scrollTop = 0;
   }
   if (remove) {
     await api(`/api/queue/${remove.dataset.id}`, { method: "DELETE" });
@@ -393,6 +562,110 @@ $("saveProfile").addEventListener("click", async () => {
   showFlash("Profile saved.");
 });
 
+$("saveCandidate").addEventListener("click", async () => {
+  const payload = candidatePayload();
+  await saveSettings(payload);
+  $("fullName").value = payload.full_name || "";
+  $("phone").value = payload.phone || "";
+  showFlash("Candidate details saved. Recruiter replies will use these values.");
+});
+
+$("syncReplies").addEventListener("click", async () => {
+  const button = $("syncReplies");
+  button.disabled = true;
+  try {
+    const data = await api("/api/replies/sync", { method: "POST" });
+    renderReplies(data.items);
+    $("statReplies").textContent = data.stats.replies_pending || 0;
+    showFlash(`Checked Gmail. Added ${data.created.length} new recruiter replies.`);
+    await refreshStatus();
+  } catch (error) {
+    showFlash(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("refreshReplies").addEventListener("click", () => loadReplies());
+
+$("selectAllReplies").addEventListener("change", (event) => {
+  document.querySelectorAll(".reply-check").forEach((input) => {
+    input.checked = event.target.checked;
+  });
+});
+
+$("repliesBody").addEventListener("click", async (event) => {
+  const preview = event.target.closest(".reply-preview-btn");
+  const skip = event.target.closest(".reply-skip-btn");
+  if (preview) {
+    const item = state.replies.find((row) => String(row.id) === preview.dataset.id);
+    if (item) openReply(item);
+  }
+  if (skip) {
+    await api(`/api/replies/${skip.dataset.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "skipped" }),
+    });
+    await loadReplies();
+    await refreshStatus();
+  }
+});
+
+$("saveReply").addEventListener("click", async () => {
+  if (!state.editingReplyId) return;
+  await api(`/api/replies/${state.editingReplyId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      reply_subject: $("replySubject").value,
+      reply_body: $("replyBody").value,
+      attach_resume: $("replyAttachResume").checked,
+    }),
+  });
+  $("replyDialog").close();
+  await loadReplies();
+  showFlash("Reply draft saved.");
+});
+
+$("skipReply").addEventListener("click", async () => {
+  if (!state.editingReplyId) return;
+  await api(`/api/replies/${state.editingReplyId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "skipped" }),
+  });
+  $("replyDialog").close();
+  await loadReplies();
+  await refreshStatus();
+});
+
+$("sendSelectedReplies").addEventListener("click", async () => {
+  const ids = selectedReplyIds();
+  if (!ids.length) {
+    showFlash("Select at least one reply.", true);
+    return;
+  }
+  const button = $("sendSelectedReplies");
+  button.disabled = true;
+  try {
+    const data = await api("/api/replies/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    });
+    const sent = data.results.filter((item) => item.status === "sent").length;
+    const failed = data.results.filter((item) => item.status === "failed").length;
+    renderReplies(data.items);
+    showFlash(`Sent ${sent} replies. Failed ${failed}.`, failed > 0);
+    await refreshStatus();
+  } catch (error) {
+    showFlash(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
 ["templateJobTitle", "templateFullName", "templatePhone", "subjectTemplate", "bodyTemplate"].forEach((id) => {
   $(id).addEventListener("input", updateTemplatePreview);
 });
@@ -426,6 +699,8 @@ $("disconnectGmail").addEventListener("click", async () => {
   renderStatus(await api("/api/gmail/disconnect", { method: "POST" }));
   showFlash("Gmail disconnected.");
 });
+
+bindHeaderScroll();
 
 refreshStatus()
   .then(() => {

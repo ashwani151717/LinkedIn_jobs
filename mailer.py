@@ -1,12 +1,15 @@
 import base64
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from email.header import decode_header, make_header
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 from ssl_util import ssl_context
@@ -17,12 +20,18 @@ CREDENTIALS_FILE = ROOT / "credentials.json"
 TOKEN_FILE = ROOT / "token.json"
 SCOPES = [
     "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/gmail.readonly",
     "https://www.googleapis.com/auth/userinfo.email",
     "openid",
 ]
 REDIRECT_URI = "http://127.0.0.1:5000/oauth2callback"
 AUTH_URI = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
+READ_SCOPES = {
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://mail.google.com/",
+}
 
 
 def credentials_path():
@@ -63,7 +72,17 @@ def authorization_url(state):
     return f"{AUTH_URI}?{query}"
 
 
-def http_json(url, data=None, headers=None, method=None):
+def is_rate_limit_error(status, detail):
+    text = (detail or "").lower()
+    return status in {403, 429} and (
+        "ratelimitexceeded" in text
+        or "quota exceeded" in text
+        or "rate_limit_exceeded" in text
+        or "usagelimits" in text
+    )
+
+
+def http_json(url, data=None, headers=None, method=None, retries=4):
     body = None
     req_headers = dict(headers or {})
     if data is not None and not isinstance(data, (bytes, bytearray)):
@@ -74,14 +93,25 @@ def http_json(url, data=None, headers=None, method=None):
             req_headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
     elif isinstance(data, (bytes, bytearray)):
         body = data
-    request = urllib.request.Request(url, data=body, headers=req_headers, method=method)
-    try:
-        with urllib.request.urlopen(request, context=ssl_context(), timeout=30) as response:
-            payload = response.read().decode("utf-8")
-            return json.loads(payload) if payload else {}
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Google API error {exc.code}: {detail}") from exc
+    last_error = None
+    for attempt in range(retries):
+        request = urllib.request.Request(url, data=body, headers=req_headers, method=method)
+        try:
+            with urllib.request.urlopen(request, context=ssl_context(), timeout=30) as response:
+                payload = response.read().decode("utf-8")
+                return json.loads(payload) if payload else {}
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            last_error = RuntimeError(f"Google API error {exc.code}: {detail}")
+            if is_rate_limit_error(exc.code, detail) and attempt < retries - 1:
+                time.sleep(2 ** attempt)
+                continue
+            if is_rate_limit_error(exc.code, detail):
+                raise RuntimeError(
+                    "Gmail quota is temporarily exceeded. Wait one minute, then check replies again."
+                ) from exc
+            raise last_error from exc
+    raise last_error
 
 
 def save_token(token):
@@ -126,6 +156,8 @@ def refresh_token(token):
     token["expires_at"] = int(time.time()) + int(refreshed.get("expires_in", 3600)) - 60
     if refreshed.get("refresh_token"):
         token["refresh_token"] = refreshed["refresh_token"]
+    if refreshed.get("scope"):
+        token["scope"] = refreshed["scope"]
     save_token(token)
     return token
 
@@ -139,6 +171,34 @@ def load_credentials():
             return None
         token = refresh_token(token)
     return token
+
+
+def granted_scopes():
+    token = load_token() or {}
+    return set((token.get("scope") or "").split())
+
+
+_READ_PROBE = {"checked": False, "ok": False}
+
+
+def can_read_mail():
+    token = load_credentials()
+    if not token:
+        _READ_PROBE["checked"] = False
+        _READ_PROBE["ok"] = False
+        return False
+    scopes = granted_scopes()
+    if scopes:
+        return bool(scopes & READ_SCOPES)
+    if _READ_PROBE["checked"]:
+        return _READ_PROBE["ok"]
+    try:
+        gmail_get("profile")
+        _READ_PROBE["ok"] = True
+    except Exception:
+        _READ_PROBE["ok"] = False
+    _READ_PROBE["checked"] = True
+    return _READ_PROBE["ok"]
 
 
 def connected_email():
@@ -156,6 +216,8 @@ def connected_email():
 
 
 def disconnect():
+    _READ_PROBE["checked"] = False
+    _READ_PROBE["ok"] = False
     if TOKEN_FILE.exists():
         TOKEN_FILE.unlink()
 
@@ -167,10 +229,144 @@ def render_template(template, values):
     return rendered.strip()
 
 
-def send_application(to_email, subject, body, resume_path, resume_name):
+def gmail_headers(token):
+    return {
+        "Authorization": f"Bearer {token['access_token']}",
+        "Content-Type": "application/json",
+    }
+
+
+def gmail_get(path, query=None):
     token = load_credentials()
     if not token:
         raise RuntimeError("Gmail is not connected.")
+    url = f"https://gmail.googleapis.com/gmail/v1/users/me/{path}"
+    if query:
+        url += "?" + urllib.parse.urlencode(query, doseq=True)
+    return http_json(url, headers={"Authorization": f"Bearer {token['access_token']}"})
+
+
+def decode_header_value(value):
+    if not value:
+        return ""
+    try:
+        return str(make_header(decode_header(value)))
+    except Exception:
+        return value
+
+
+def header_map(payload):
+    headers = {}
+    for item in payload.get("headers") or []:
+        headers[item.get("name", "").lower()] = decode_header_value(item.get("value") or "")
+    return headers
+
+
+def decode_part_data(data):
+    if not data:
+        return ""
+    padded = data + "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(padded.encode("utf-8")).decode("utf-8", errors="replace")
+
+
+def walk_parts(payload):
+    if not payload:
+        return
+    yield payload
+    for part in payload.get("parts") or []:
+        yield from walk_parts(part)
+
+
+def extract_body(payload):
+    plain = []
+    html = []
+    for part in walk_parts(payload):
+        mime = (part.get("mimeType") or "").lower()
+        data = ((part.get("body") or {}).get("data")) or ""
+        if not data:
+            continue
+        text = decode_part_data(data)
+        if mime == "text/plain":
+            plain.append(text)
+        elif mime == "text/html":
+            html.append(text)
+    if plain:
+        return "\n".join(plain).strip()
+    if html:
+        text = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", html[0])
+        text = re.sub(r"(?i)<br\s*/?>", "\n", text)
+        text = re.sub(r"(?i)</p>", "\n", text)
+        text = re.sub(r"<[^>]+>", " ", text)
+        return re.sub(r"[ \t]+\n", "\n", text).strip()
+    return ""
+
+
+def parse_message(message):
+    payload = message.get("payload") or {}
+    headers = header_map(payload)
+    received = headers.get("date") or ""
+    try:
+        received_at = parsedate_to_datetime(received).isoformat() if received else ""
+    except Exception:
+        received_at = received
+    return {
+        "gmail_message_id": message.get("id") or "",
+        "gmail_thread_id": message.get("threadId") or "",
+        "rfc_message_id": headers.get("message-id") or "",
+        "from_header": headers.get("from") or "",
+        "to_header": headers.get("to") or "",
+        "subject": headers.get("subject") or "",
+        "body": extract_body(payload) or (message.get("snippet") or ""),
+        "received_at": received_at,
+        "label_ids": message.get("labelIds") or [],
+    }
+
+
+def list_message_ids(query, max_results=50):
+    ids = []
+    page_token = None
+    while len(ids) < max_results:
+        params = {"q": query, "maxResults": min(50, max_results - len(ids))}
+        if page_token:
+            params["pageToken"] = page_token
+        payload = gmail_get("messages", params)
+        ids.extend(item["id"] for item in payload.get("messages") or [])
+        page_token = payload.get("nextPageToken")
+        if not page_token:
+            break
+    return ids
+
+
+def get_message(message_id, format="full"):
+    query = {"format": format}
+    if format == "metadata":
+        query["metadataHeaders"] = ["From", "To", "Subject", "Date", "Message-ID"]
+    return parse_message(gmail_get(f"messages/{message_id}", query))
+
+
+def get_thread_messages(thread_id):
+    if not thread_id:
+        return []
+    payload = gmail_get(f"threads/{thread_id}", {"format": "full"})
+    return [parse_message(message) for message in payload.get("messages") or []]
+
+
+def send_raw_message(raw_bytes, thread_id=""):
+    token = load_credentials()
+    if not token:
+        raise RuntimeError("Gmail is not connected.")
+    payload = {"raw": base64.urlsafe_b64encode(raw_bytes).decode("utf-8")}
+    if thread_id:
+        payload["threadId"] = thread_id
+    return http_json(
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        payload,
+        headers=gmail_headers(token),
+        method="POST",
+    )
+
+
+def send_application(to_email, subject, body, resume_path, resume_name):
     resume = Path(resume_path)
     if not resume.exists():
         raise RuntimeError("Resume PDF is missing. Upload it in Settings.")
@@ -187,14 +383,33 @@ def send_application(to_email, subject, body, resume_path, resume_name):
         filename=resume_name or "resume.pdf",
     )
     message.attach(attachment)
+    result = send_raw_message(message.as_bytes())
+    return {
+        "id": result.get("id") or "",
+        "threadId": result.get("threadId") or "",
+    }
 
-    raw = base64.urlsafe_b64encode(message.as_bytes()).decode("utf-8")
-    return http_json(
-        "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
-        {"raw": raw},
-        headers={
-            "Authorization": f"Bearer {token['access_token']}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    ).get("id")
+
+def send_reply(to_email, subject, body, thread_id="", rfc_message_id="", resume_path=None, resume_name=""):
+    message = MIMEMultipart()
+    message["to"] = to_email
+    message["subject"] = subject
+    if rfc_message_id:
+        message["In-Reply-To"] = rfc_message_id
+        message["References"] = rfc_message_id
+    message.attach(MIMEText(body, "plain", "utf-8"))
+    if resume_path:
+        resume = Path(resume_path)
+        if resume.exists():
+            attachment = MIMEApplication(resume.read_bytes(), _subtype="pdf")
+            attachment.add_header(
+                "Content-Disposition",
+                "attachment",
+                filename=resume_name or "resume.pdf",
+            )
+            message.attach(attachment)
+    result = send_raw_message(message.as_bytes(), thread_id=thread_id)
+    return {
+        "id": result.get("id") or "",
+        "threadId": result.get("threadId") or "",
+    }

@@ -3,34 +3,52 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light only">
+  <meta name="theme-color" content="#9CAF88">
   <title>ApplyDesk · DevOps job applications</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
+  <header class="ui-shell">
+    <div class="ui-shell-brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h10M4 17h13"/></svg>
+      </span>
+      <strong>ApplyDesk</strong>
+    </div>
+  </header>
   <div class="app-shell">
     <aside class="sidebar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h10M4 17h13"/></svg>
-        </span>
-        <div>
-          <strong>ApplyDesk</strong>
-          <p>DevOps applications</p>
-        </div>
-      </div>
       <nav class="nav" aria-label="Main">
-        <button class="nav-btn is-active" data-view="collect" type="button">Collect emails</button>
-        <button class="nav-btn" data-view="queue" type="button">Review queue</button>
-        <button class="nav-btn" data-view="history" type="button">History</button>
-        <button class="nav-btn" data-view="settings" type="button">Settings</button>
+        <button class="nav-btn is-active" data-view="collect" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>
+          Collect emails
+        </button>
+        <button class="nav-btn" data-view="queue" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>
+          Review queue
+        </button>
+        <button class="nav-btn" data-view="replies" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          Recruiter replies
+        </button>
+        <button class="nav-btn" data-view="history" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          History
+        </button>
+        <button class="nav-btn" data-view="settings" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9c.3.6.9 1 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+          Settings
+        </button>
       </nav>
       <div class="sidebar-status" id="sidebarStatus">
         <p>Gmail: <span id="gmailState">Not connected</span></p>
         <p>Resume: <span id="resumeState">Not uploaded</span></p>
+        <p>Database: <span id="mongoState">Not connected</span></p>
       </div>
     </aside>
 
@@ -42,6 +60,7 @@
         </div>
         <dl class="stats" id="statsBar">
           <div><dt>Pending</dt><dd id="statPending">0</dd></div>
+          <div><dt>Replies</dt><dd id="statReplies">0</dd></div>
           <div><dt>Sent today</dt><dd id="statToday">0</dd></div>
           <div><dt>Sent total</dt><dd id="statSent">0</dd></div>
         </dl>
@@ -123,6 +142,41 @@
           </div>
         </section>
 
+        <section class="view" id="view-replies" hidden>
+          <article class="card">
+            <h2>Company replies</h2>
+            <p class="help">ApplyDesk reads recruiter replies in Gmail, detects the details they asked for, and drafts a response from your saved candidate profile.</p>
+            <p class="help" id="gmailReadDetail">Reconnect Gmail if inbox access is not enabled yet.</p>
+            <div class="row">
+              <button class="btn btn-primary" id="syncReplies" type="button">Check Gmail replies</button>
+              <button class="btn btn-ghost" id="refreshReplies" type="button">Refresh</button>
+            </div>
+          </article>
+          <div class="toolbar">
+            <label class="check">
+              <input type="checkbox" id="selectAllReplies">
+              Select all pending replies
+            </label>
+            <button class="btn btn-primary" id="sendSelectedReplies" type="button">Send selected replies</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Send</th>
+                  <th scope="col">From</th>
+                  <th scope="col">Asked for</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="repliesBody">
+                <tr><td colspan="5">No recruiter replies yet. Check Gmail or load the sample reply.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
         <section class="view" id="view-history" hidden>
           <div class="table-wrap">
             <table>
@@ -170,8 +224,16 @@
               <button class="btn btn-secondary" id="uploadResume" type="button">Upload resume</button>
               <p class="help" id="resumeDetail">No resume uploaded.</p>
               <p class="help">Place your Google OAuth <code>credentials.json</code> in the project folder, with redirect URI <code>http://127.0.0.1:5000/oauth2callback</code>.</p>
+              <p class="help">Reconnect Gmail after this update so ApplyDesk can both send applications and read recruiter replies.</p>
             </article>
           </div>
+
+          <article class="card">
+            <h2>Candidate details for recruiter replies</h2>
+            <p class="help">Fill every field a company may ask for. When a recruiter replies, ApplyDesk uses these values to draft the response.</p>
+            <div class="grid-2" id="candidateFields"></div>
+            <button class="btn btn-secondary" id="saveCandidate" type="button">Save candidate details</button>
+          </article>
 
           <article class="card">
             <h2>Email template</h2>
@@ -221,6 +283,30 @@
       <p class="help" id="editSnippet"></p>
       <div class="row">
         <button class="btn btn-primary" id="savePreview" type="button">Save changes</button>
+        <button class="btn btn-ghost" value="cancel">Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="replyDialog" aria-labelledby="replyTitle">
+    <form method="dialog" class="dialog-card">
+      <h2 id="replyTitle">Recruiter reply</h2>
+      <p class="help" id="replyFrom"></p>
+      <h3>Their email</h3>
+      <pre class="preview-body" id="replyIncoming"></pre>
+      <p class="help" id="replyAsked"></p>
+      <p class="help" id="replyMissing"></p>
+      <label for="replySubject">Reply subject</label>
+      <input id="replySubject" type="text">
+      <label for="replyBody">Reply body</label>
+      <textarea id="replyBody" rows="12"></textarea>
+      <label class="check">
+        <input type="checkbox" id="replyAttachResume">
+        Attach resume
+      </label>
+      <div class="row">
+        <button class="btn btn-primary" id="saveReply" type="button">Save draft</button>
+        <button class="btn btn-ghost" id="skipReply" type="button">Skip</button>
         <button class="btn btn-ghost" value="cancel">Close</button>
       </div>
     </form>
