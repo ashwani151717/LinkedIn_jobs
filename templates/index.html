@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ApplyDesk · DevOps job applications</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h10M4 17h13"/></svg>
+        </span>
+        <div>
+          <strong>ApplyDesk</strong>
+          <p>DevOps applications</p>
+        </div>
+      </div>
+      <nav class="nav" aria-label="Main">
+        <button class="nav-btn is-active" data-view="collect" type="button">Collect emails</button>
+        <button class="nav-btn" data-view="queue" type="button">Review queue</button>
+        <button class="nav-btn" data-view="history" type="button">History</button>
+        <button class="nav-btn" data-view="settings" type="button">Settings</button>
+      </nav>
+      <div class="sidebar-status" id="sidebarStatus">
+        <p>Gmail: <span id="gmailState">Not connected</span></p>
+        <p>Resume: <span id="resumeState">Not uploaded</span></p>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div>
+          <h1 id="viewTitle">Collect recruiter emails</h1>
+          <p id="viewSubtitle">Build a LinkedIn search, paste recruiter emails, then send your resume from Gmail.</p>
+        </div>
+        <dl class="stats" id="statsBar">
+          <div><dt>Pending</dt><dd id="statPending">0</dd></div>
+          <div><dt>Sent today</dt><dd id="statToday">0</dd></div>
+          <div><dt>Sent total</dt><dd id="statSent">0</dd></div>
+        </dl>
+      </header>
+
+      <main id="main">
+        <p class="banner" id="flash" hidden></p>
+
+        <section class="view is-active" id="view-collect" aria-labelledby="viewTitle">
+          <ol class="steps">
+            <li><span>1</span> Add job keywords and post timing</li>
+            <li><span>2</span> Copy the LinkedIn results page or recruiter emails</li>
+            <li><span>3</span> Paste everything and review before sending</li>
+          </ol>
+
+          <article class="card">
+            <h2>LinkedIn search</h2>
+            <p class="help">Add the job keywords you want, choose when the posts were published, then generate the LinkedIn search link.</p>
+            <label for="keywordInput">Job keywords</label>
+            <div class="row keyword-add">
+              <input id="keywordInput" type="text" placeholder="Example: DevOps hiring">
+              <button class="btn btn-secondary" id="addKeyword" type="button">Add keyword</button>
+            </div>
+            <div class="chips" id="keywordChips" aria-live="polite"></div>
+            <label for="datePosted">Post timing</label>
+            <select id="datePosted">
+              <option value="past-24h">Past 24 hours</option>
+              <option value="past-week">Past week</option>
+              <option value="past-month">Past month</option>
+              <option value="any">Any time</option>
+            </select>
+            <label for="linkedinUrl">Generated LinkedIn link</label>
+            <input id="linkedinUrl" type="url" readonly>
+            <div class="row">
+              <button class="btn btn-primary" id="generateLink" type="button">Generate LinkedIn link</button>
+              <a class="btn btn-secondary" id="openLinkedIn" href="#" target="_blank" rel="noopener noreferrer">Open LinkedIn search</a>
+            </div>
+          </article>
+
+          <article class="card">
+            <h2>Paste LinkedIn posts or emails</h2>
+            <p class="help">Paste the full LinkedIn results page, copied posts, or one email per line. ApplyDesk ignores the page layout and extracts every recruiter email.</p>
+            <label for="postText">LinkedIn posts or emails</label>
+            <textarea id="postText" rows="14" placeholder="Paste the full LinkedIn search results here, including Feed post text. Emails such as recruiter@company.com will be extracted automatically."></textarea>
+            <div class="row">
+              <button class="btn btn-primary" id="extractBtn" type="button">Extract emails</button>
+              <button class="btn btn-ghost" id="loadSample" type="button">Load sample LinkedIn paste</button>
+            </div>
+          </article>
+        </section>
+
+        <section class="view" id="view-queue" hidden>
+          <div class="toolbar">
+            <label class="check">
+              <input type="checkbox" id="selectAll">
+              Select all pending
+            </label>
+            <div class="row">
+              <button class="btn btn-secondary" id="refreshQueue" type="button">Refresh</button>
+              <button class="btn btn-primary" id="sendSelected" type="button">Send selected with resume</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Send</th>
+                  <th scope="col">Recruiter email</th>
+                  <th scope="col">Role</th>
+                  <th scope="col">Company</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="queueBody">
+                <tr><td colspan="6">No applications in the queue yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="view" id="view-history" hidden>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Recruiter email</th>
+                  <th scope="col">Role</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Sent at</th>
+                  <th scope="col">Details</th>
+                </tr>
+              </thead>
+              <tbody id="historyBody">
+                <tr><td colspan="5">No applications yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="view" id="view-settings" hidden>
+          <div class="grid-2">
+            <article class="card">
+              <h2>Your profile</h2>
+              <label for="fullName">Full name</label>
+              <input id="fullName" type="text" autocomplete="name">
+              <label for="phone">Phone</label>
+              <input id="phone" type="tel" autocomplete="tel">
+              <label for="profileJobTitle">Job title</label>
+              <input id="profileJobTitle" type="text">
+              <label for="dailyLimit">Daily send limit</label>
+              <input id="dailyLimit" type="number" min="1" max="100">
+              <button class="btn btn-secondary" id="saveProfile" type="button">Save profile</button>
+            </article>
+
+            <article class="card">
+              <h2>Gmail and resume</h2>
+              <p class="help">Connect Gmail with Google OAuth. Your password is never stored. Upload the PDF that should be attached to every application.</p>
+              <p id="gmailDetail" class="status-line">Gmail is not connected.</p>
+              <div class="row">
+                <a class="btn btn-primary" id="connectGmail" href="/api/gmail/connect">Connect Gmail</a>
+                <button class="btn btn-ghost" id="disconnectGmail" type="button">Disconnect</button>
+              </div>
+              <label for="resumeFile">Resume PDF</label>
+              <input id="resumeFile" type="file" accept="application/pdf">
+              <button class="btn btn-secondary" id="uploadResume" type="button">Upload resume</button>
+              <p class="help" id="resumeDetail">No resume uploaded.</p>
+              <p class="help">Place your Google OAuth <code>credentials.json</code> in the project folder, with redirect URI <code>http://127.0.0.1:5000/oauth2callback</code>.</p>
+            </article>
+          </div>
+
+          <article class="card">
+            <h2>Email template</h2>
+            <p class="help">Fill these values first. They are inserted into the subject and body wherever the placeholders appear.</p>
+            <div class="grid-3">
+              <div>
+                <label for="templateJobTitle">Job title</label>
+                <input id="templateJobTitle" type="text">
+              </div>
+              <div>
+                <label for="templateFullName">Full name</label>
+                <input id="templateFullName" type="text" autocomplete="name">
+              </div>
+              <div>
+                <label for="templatePhone">Phone number</label>
+                <input id="templatePhone" type="tel" autocomplete="tel">
+              </div>
+            </div>
+            <p class="help">Available placeholders: <code>{{full_name}}</code>, <code>{{phone}}</code>, <code>{{job_title}}</code>, <code>{{company}}</code>, <code>{{recruiter_email}}</code>.</p>
+            <label for="subjectTemplate">Subject</label>
+            <input id="subjectTemplate" type="text">
+            <label for="bodyTemplate">Body</label>
+            <textarea id="bodyTemplate" rows="10"></textarea>
+            <h3>Preview</h3>
+            <p class="preview-line" id="templatePreviewSubject"></p>
+            <pre class="preview-body" id="templatePreviewBody"></pre>
+            <button class="btn btn-primary" id="saveTemplate" type="button">Save template</button>
+          </article>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="previewDialog" aria-labelledby="previewTitle">
+    <form method="dialog" class="dialog-card">
+      <h2 id="previewTitle">Application preview</h2>
+      <label for="editEmail">Recruiter email</label>
+      <input id="editEmail" type="email">
+      <label for="editRole">Job title</label>
+      <input id="editRole" type="text">
+      <label for="editCompany">Company</label>
+      <input id="editCompany" type="text">
+      <label for="editSubject">Subject</label>
+      <input id="editSubject" type="text">
+      <label for="editBody">Body</label>
+      <textarea id="editBody" rows="8"></textarea>
+      <p class="help" id="editSnippet"></p>
+      <div class="row">
+        <button class="btn btn-primary" id="savePreview" type="button">Save changes</button>
+        <button class="btn btn-ghost" value="cancel">Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

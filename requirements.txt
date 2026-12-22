@@ -1,0 +1,2 @@
+# ApplyDesk uses only the Python standard library.
+# Run with: python app.py
