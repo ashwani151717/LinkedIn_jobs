@@ -72,6 +72,54 @@ def get_db():
     return _db
 
 
+def save_secret(name, value):
+    get_db().secrets.update_one(
+        {"_id": name},
+        {"$set": {"value": value, "updated_at": utc_now()}},
+        upsert=True,
+    )
+
+
+def get_secret(name):
+    row = get_db().secrets.find_one({"_id": name})
+    return (row or {}).get("value")
+
+
+def delete_secret(name):
+    get_db().secrets.delete_one({"_id": name})
+
+
+def save_blob(name, data, content_type="application/octet-stream"):
+    get_db().blobs.update_one(
+        {"_id": name},
+        {"$set": {"data": data, "content_type": content_type, "updated_at": utc_now()}},
+        upsert=True,
+    )
+
+
+def get_blob(name):
+    row = get_db().blobs.find_one({"_id": name})
+    if not row or row.get("data") is None:
+        return None
+    return bytes(row["data"])
+
+
+def sync_local_runtime():
+    credentials = ROOT / "credentials.json"
+    if not credentials.exists():
+        credentials = ROOT / "credentials.js"
+    if credentials.exists() and not get_secret("google_credentials"):
+        save_secret("google_credentials", credentials.read_text(encoding="utf-8"))
+    token_file = ROOT / "token.json"
+    if token_file.exists() and not get_secret("gmail_token"):
+        save_secret("gmail_token", token_file.read_text(encoding="utf-8"))
+    settings = get_settings()
+    filename = settings.get("resume_filename") or ""
+    resume_file = RESUME_DIR / filename if filename else None
+    if resume_file and resume_file.exists() and not get_blob("resume_pdf"):
+        save_blob("resume_pdf", resume_file.read_bytes(), "application/pdf")
+
+
 def mongo_status():
     try:
         db = get_db()
@@ -200,6 +248,7 @@ def init_db():
     if current_keywords and "kubernetes" in (current_keywords.get("value") or "").lower():
         db.settings.update_one({"key": "keywords"}, {"$set": {"value": defaults["keywords"]}})
     sync_used_emails()
+    sync_local_runtime()
 
 
 def migrate_sqlite():

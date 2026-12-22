@@ -94,6 +94,10 @@ function showFlash(message, isError = false) {
 async function api(path, options = {}) {
   const response = await fetch(path, options);
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401) {
+    window.location.href = "/login";
+    throw new Error(data.error || "Login required.");
+  }
   if (!response.ok) {
     throw new Error(data.error || "Request failed.");
   }

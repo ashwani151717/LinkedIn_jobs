@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 import re
 import time
 import urllib.error
@@ -24,7 +25,20 @@ SCOPES = [
     "https://www.googleapis.com/auth/userinfo.email",
     "openid",
 ]
-REDIRECT_URI = "http://127.0.0.1:5000/oauth2callback"
+
+
+def public_base_url():
+    return (
+        os.environ.get("PUBLIC_URL")
+        or os.environ.get("RENDER_EXTERNAL_URL")
+        or "http://127.0.0.1:5000"
+    ).rstrip("/")
+
+
+def redirect_uri():
+    return public_base_url() + "/oauth2callback"
+
+
 AUTH_URI = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 READ_SCOPES = {
@@ -41,14 +55,31 @@ def credentials_path():
     return CREDENTIALS_FILE
 
 
+def load_client_json():
+    raw = (os.environ.get("GOOGLE_CREDENTIALS_JSON") or "").strip()
+    if raw:
+        return json.loads(raw)
+    try:
+        import db
+        stored = db.get_secret("google_credentials")
+        if stored:
+            return json.loads(stored)
+    except Exception:
+        pass
+    path = credentials_path()
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return None
+
+
 def credentials_configured():
-    return credentials_path().exists()
+    return bool(load_client_json())
 
 
 def load_client_config():
-    path = credentials_path()
-    with path.open(encoding="utf-8") as handle:
-        data = json.load(handle)
+    data = load_client_json()
+    if not data:
+        raise ValueError("Add Google OAuth credentials before connecting Gmail.")
     client = data.get("web") or data.get("installed")
     if not client:
         raise ValueError("credentials.json must contain a web or installed OAuth client.")
@@ -60,7 +91,7 @@ def authorization_url(state):
     query = urllib.parse.urlencode(
         {
             "client_id": client["client_id"],
-            "redirect_uri": REDIRECT_URI,
+            "redirect_uri": redirect_uri(),
             "response_type": "code",
             "scope": " ".join(SCOPES),
             "access_type": "offline",
@@ -115,10 +146,26 @@ def http_json(url, data=None, headers=None, method=None, retries=4):
 
 
 def save_token(token):
-    TOKEN_FILE.write_text(json.dumps(token, indent=2), encoding="utf-8")
+    payload = json.dumps(token, indent=2)
+    try:
+        TOKEN_FILE.write_text(payload, encoding="utf-8")
+    except OSError:
+        pass
+    try:
+        import db
+        db.save_secret("gmail_token", payload)
+    except Exception:
+        pass
 
 
 def load_token():
+    try:
+        import db
+        stored = db.get_secret("gmail_token")
+        if stored:
+            return json.loads(stored)
+    except Exception:
+        pass
     if not TOKEN_FILE.exists():
         return None
     return json.loads(TOKEN_FILE.read_text(encoding="utf-8"))
@@ -132,7 +179,7 @@ def exchange_code(code):
             "code": code,
             "client_id": client["client_id"],
             "client_secret": client["client_secret"],
-            "redirect_uri": REDIRECT_URI,
+            "redirect_uri": redirect_uri(),
             "grant_type": "authorization_code",
         },
     )
@@ -220,6 +267,11 @@ def disconnect():
     _READ_PROBE["ok"] = False
     if TOKEN_FILE.exists():
         TOKEN_FILE.unlink()
+    try:
+        import db
+        db.delete_secret("gmail_token")
+    except Exception:
+        pass
 
 
 def render_template(template, values):

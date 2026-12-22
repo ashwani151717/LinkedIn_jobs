@@ -1,5 +1,8 @@
+import hashlib
+import hmac
 import json
 import mimetypes
+import os
 import re
 import secrets
 from http.cookies import SimpleCookie
@@ -13,11 +16,29 @@ import mailer
 import reply_parser
 
 ROOT = Path(__file__).resolve().parent
-HOST = "127.0.0.1"
-PORT = 5000
+db.load_env()
+PORT = int(os.environ.get("PORT") or 5000)
+HOST = os.environ.get("HOST") or ("0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
 OAUTH_STATES = set()
 
 db.init_db()
+
+
+def app_password():
+    return (os.environ.get("APP_PASSWORD") or "").strip()
+
+
+def session_token():
+    secret = (os.environ.get("APP_SECRET") or app_password() or "applydesk").encode("utf-8")
+    return hmac.new(secret, b"applydesk-session", hashlib.sha256).hexdigest()
+
+
+def secrets_match(left, right):
+    left_bytes = (left or "").encode("utf-8")
+    right_bytes = (right or "").encode("utf-8")
+    if len(left_bytes) != len(right_bytes):
+        return False
+    return hmac.compare_digest(left_bytes, right_bytes)
 
 
 def resume_path():
@@ -26,7 +47,14 @@ def resume_path():
     if not filename:
         return None
     path = db.RESUME_DIR / filename
-    return path if path.exists() else None
+    if path.exists():
+        return path
+    data = db.get_blob("resume_pdf")
+    if not data:
+        return None
+    db.RESUME_DIR.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
 
 
 def template_values(settings, job_title="", company="", recruiter_email=""):
@@ -173,9 +201,41 @@ class AppHandler(BaseHTTPRequestHandler):
         morsel = cookie.get(name)
         return morsel.value if morsel else ""
 
+    def auth_required(self):
+        return bool(app_password())
+
+    def is_authenticated(self):
+        if not self.auth_required():
+            return True
+        return secrets_match(self.cookie_value("applydesk_auth"), session_token())
+
+    def send_login(self, error=""):
+        html = (ROOT / "templates" / "login.html").read_text(encoding="utf-8")
+        html = html.replace("{{error}}", error)
+        self.send_bytes(html.encode("utf-8"), "text/html; charset=utf-8")
+
+    def require_auth(self, path):
+        if path in {"/login"} or path.startswith("/static/"):
+            return True
+        if self.is_authenticated():
+            return True
+        if path.startswith("/api/"):
+            self.send_json({"error": "Login required."}, 401)
+        else:
+            self.redirect("/login")
+        return False
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
+        if path == "/login":
+            if self.is_authenticated():
+                self.redirect("/")
+                return
+            self.send_login()
+            return
+        if not self.require_auth(path):
+            return
         if path == "/":
             html = (ROOT / "templates" / "index.html").read_bytes()
             self.send_bytes(html, "text/html; charset=utf-8")
@@ -245,6 +305,24 @@ class AppHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         try:
+            if path == "/login":
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length).decode("utf-8") if length > 0 else ""
+                password = (parse_qs(raw).get("password") or [""])[0]
+                if app_password() and secrets_match(password, app_password()):
+                    secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+                    self.send_response(302)
+                    self.send_header("Location", "/")
+                    self.send_header(
+                        "Set-Cookie",
+                        f"applydesk_auth={session_token()}; HttpOnly; Path=/; SameSite=Lax{secure}",
+                    )
+                    self.end_headers()
+                    return
+                self.send_login("Wrong password.")
+                return
+            if not self.require_auth(path):
+                return
             if path == "/api/settings":
                 db.update_settings(self.read_json())
                 refresh_pending_templates(db.get_settings())
@@ -265,6 +343,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 db.RESUME_DIR.mkdir(parents=True, exist_ok=True)
                 destination = db.RESUME_DIR / safe
                 destination.write_bytes(uploaded["content"])
+                db.save_blob("resume_pdf", uploaded["content"], "application/pdf")
                 db.update_settings({"resume_filename": safe})
                 self.send_json(public_status())
                 return
@@ -354,6 +433,8 @@ class AppHandler(BaseHTTPRequestHandler):
 
     def do_PATCH(self):
         path = urlparse(self.path).path
+        if not self.require_auth(path):
+            return
         queue_match = re.fullmatch(r"/api/queue/(\d+)", path)
         if queue_match:
             app_id = int(queue_match.group(1))
@@ -375,7 +456,10 @@ class AppHandler(BaseHTTPRequestHandler):
         self.send_json({"error": "Not found."}, 404)
 
     def do_DELETE(self):
-        match = re.fullmatch(r"/api/queue/(\d+)", urlparse(self.path).path)
+        path = urlparse(self.path).path
+        if not self.require_auth(path):
+            return
+        match = re.fullmatch(r"/api/queue/(\d+)", path)
         if not match:
             self.send_json({"error": "Not found."}, 404)
             return
@@ -615,7 +699,7 @@ class AppHandler(BaseHTTPRequestHandler):
 
 def main():
     server = ThreadingHTTPServer((HOST, PORT), AppHandler)
-    print(f"ApplyDesk running at http://{HOST}:{PORT}")
+    print(f"ApplyDesk running at {mailer.public_base_url()}")
     server.serve_forever()
 
 

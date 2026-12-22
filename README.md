@@ -31,6 +31,15 @@ On Windows, double-click `start.bat`.
 
 Open [http://127.0.0.1:5000](http://127.0.0.1:5000).
 
+## Host it for free
+
+Netlify cannot run this Python app. Use Render:
+
+1. Create a free Render web service from this GitHub repo.
+2. Set `MONGODB_URI`, `MONGODB_DB=applydesk`, and `APP_PASSWORD`.
+3. After Render gives you a URL, add `https://YOUR-APP.onrender.com/oauth2callback` to the Google OAuth client redirect URIs.
+4. Open the Render URL, sign in with `APP_PASSWORD`, then reconnect Gmail if needed.
+
 ## Gmail
 
 1. Open [Google Cloud Console](https://console.cloud.google.com/).
